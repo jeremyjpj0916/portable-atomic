@@ -104,15 +104,31 @@ jobs:
             printf 'TARGET=--target=%s\n' "${TARGET}" >>"${GITHUB_ENV}"
             printf 'target-not-host=true\n' >>"${GITHUB_OUTPUT}"
           fi
+          if [[ "${TARGET}" == *-fuchsia ]]; then
+            printf 'FUCHSIA_REUSE_EMULATOR=1\n' >>"${GITHUB_ENV}"
+          fi
           # The Fuchsia VM uses a Cortex-A76, which has LSE but lacks LSE2 and LSE128.
           if [[ "${TARGET}" == aarch64-unknown-fuchsia ]]; then
             printf 'LSE2_NO_RUN=1\n' >>"${GITHUB_ENV}"
           fi
+          case "${TARGET}" in
+            aarch64-unknown-openbsd)
+              # The OpenBSD VM uses a Cortex-A72, which has no LSE.
+              printf 'skip-cpu-tests=true\n' >>"${GITHUB_OUTPUT}"
+              ;;
+            aarch64-unknown-fuchsia | aarch64-unknown-netbsd | powerpc64-unknown-freebsd | powerpc64-unknown-openbsd | x86_64-unknown-fuchsia)
+              # On slow VMs, keep runtime detection and fallback tests on every run.
+              # Test explicit CPU features on scheduled and manual runs.
+              if [[ "${GITHUB_EVENT_NAME}" == push || "${GITHUB_EVENT_NAME}" == pull_request ]]; then
+                printf 'skip-cpu-tests=true\n' >>"${GITHUB_OUTPUT}"
+              fi
+              ;;
+          esac
           cfgs=$(RUSTC_BOOTSTRAP=1 rustc --print cfg --target "${TARGET}")
           printf 'cfgs=%s\n' ",${cfgs//$'\n'/,}," >>"${GITHUB_OUTPUT}"
         env:
           TARGET: ${{ matrix.target }}
-      - uses: taiki-e/setup-cross-toolchain-action@00506adfc7064e572cd52334bbdd02ad1dcd0930
+      - uses: taiki-e/setup-cross-toolchain-action@43d729d8a0363f11ed85753a9eb6ef3a4a572262
         with:
           target: ${{ matrix.target }}
           runner: ${{ (contains(matrix.target, 'bsd') || contains(matrix.target, '-dragonfly') || contains(matrix.target, '-illumos') || contains(matrix.target, '-fuchsia')) && 'qemu-system' || '' }}
@@ -264,41 +280,40 @@ jobs:
           # cmpxchg16b + outline-atomics (vmovdqa load/store) path is tested in first 2 runs on macOS.
           RUSTDOCFLAGS: ${{ env.RUSTDOCFLAGS }} -C target-feature=+cmpxchg16b --cfg portable_atomic_no_outline_atomics
           RUSTFLAGS: ${{ env.RUSTFLAGS }} -C target-feature=+cmpxchg16b --cfg portable_atomic_no_outline_atomics
-        if: startsWith(matrix.target, 'x86_64') && !contains(steps.prepare.outputs.cfgs, ',target_feature="cmpxchg16b",')
+        if: steps.prepare.outputs.skip-cpu-tests != 'true' && startsWith(matrix.target, 'x86_64') && !contains(steps.prepare.outputs.cfgs, ',target_feature="cmpxchg16b",')
       # x86_64 +cmpxchg16b,+avx
       - run: tools/test.sh -vv --tests ${TARGET:-} ${BUILD_STD:-}
         env:
           RUSTDOCFLAGS: ${{ env.RUSTDOCFLAGS }} -C target-feature=+cmpxchg16b,+avx
           RUSTFLAGS: ${{ env.RUSTFLAGS }} -C target-feature=+cmpxchg16b,+avx
-        if: startsWith(matrix.target, 'x86_64')
+        if: steps.prepare.outputs.skip-cpu-tests != 'true' && startsWith(matrix.target, 'x86_64')
       # x86_64 +avx
       # macOS is skipped because it is +cmpxchg16b by default (+cmpxchg16b,+avx is tested above)
       - run: tools/test.sh -vv --tests ${TARGET:-} ${BUILD_STD:-}
         env:
           RUSTDOCFLAGS: ${{ env.RUSTDOCFLAGS }} -C target-feature=+avx
           RUSTFLAGS: ${{ env.RUSTFLAGS }} -C target-feature=+avx
-        if: startsWith(matrix.target, 'x86_64') && !contains(matrix.target, '-darwin')
-      # The OpenBSD VM uses a Cortex-A72, which has no LSE.
+        if: steps.prepare.outputs.skip-cpu-tests != 'true' && startsWith(matrix.target, 'x86_64') && !contains(matrix.target, '-darwin')
       # aarch64 +lse
       - run: tools/test.sh -vv --tests ${TARGET:-} ${BUILD_STD:-}
         env:
           RUSTDOCFLAGS: ${{ env.RUSTDOCFLAGS }} -C target-feature=+lse
           RUSTFLAGS: ${{ env.RUSTFLAGS }} -C target-feature=+lse
-        if: matrix.target != 'aarch64-unknown-openbsd' && (startsWith(matrix.target, 'aarch64') || startsWith(matrix.target, 'arm64')) && !contains(steps.prepare.outputs.cfgs, ',target_feature="lse",')
+        if: steps.prepare.outputs.skip-cpu-tests != 'true' && (startsWith(matrix.target, 'aarch64') || startsWith(matrix.target, 'arm64')) && !contains(steps.prepare.outputs.cfgs, ',target_feature="lse",')
       # aarch64 +lse,+lse2
       # macOS is skipped because it is +lse,+lse2 by default
       - run: tools/test.sh -vv --tests ${LSE2_NO_RUN:+--no-run} ${TARGET:-} ${BUILD_STD:-}
         env:
           RUSTDOCFLAGS: ${{ env.RUSTDOCFLAGS }} -C target-feature=+lse,+lse2
           RUSTFLAGS: ${{ env.RUSTFLAGS }} -C target-feature=+lse,+lse2
-        if: matrix.target != 'aarch64-unknown-openbsd' && (startsWith(matrix.target, 'aarch64') || startsWith(matrix.target, 'arm64')) && !contains(matrix.target, '-darwin')
+        if: steps.prepare.outputs.skip-cpu-tests != 'true' && (startsWith(matrix.target, 'aarch64') || startsWith(matrix.target, 'arm64')) && !contains(matrix.target, '-darwin')
       # aarch64 +lse2,+lse128
       - run: tools/test.sh -vv --tests ${LSE2_NO_RUN:+--no-run} ${TARGET:-} ${BUILD_STD:-}
         env:
           RUSTDOCFLAGS: ${{ env.RUSTDOCFLAGS }} -C target-feature=+lse2,+lse128
           RUSTFLAGS: ${{ env.RUSTFLAGS }} -C target-feature=+lse2,+lse128
         # Only QEMU supports this, so skip other runners.
-        if: matrix.target != 'aarch64-unknown-openbsd' && (startsWith(matrix.target, 'aarch64') || startsWith(matrix.target, 'arm64')) && runner.arch != 'ARM64'
+        if: steps.prepare.outputs.skip-cpu-tests != 'true' && (startsWith(matrix.target, 'aarch64') || startsWith(matrix.target, 'arm64')) && runner.arch != 'ARM64'
       # powerpc64 pwr7
       # powerpc64- (big-endian) is skipped because it is pre-pwr8 by default
       - run: tools/test.sh -vv --tests ${TARGET:-} ${BUILD_STD:-}
@@ -312,7 +327,7 @@ jobs:
         env:
           RUSTDOCFLAGS: ${{ env.RUSTDOCFLAGS }} -C target-cpu=pwr8
           RUSTFLAGS: ${{ env.RUSTFLAGS }} -C target-cpu=pwr8
-        if: startsWith(matrix.target, 'powerpc64-')
+        if: steps.prepare.outputs.skip-cpu-tests != 'true' && startsWith(matrix.target, 'powerpc64-')
       # riscv +zabha
       - run: tools/test.sh -vv --tests ${TARGET:-} ${BUILD_STD:-}
         env:
